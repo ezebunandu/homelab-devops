@@ -4,10 +4,125 @@
 |---|---|---|
 | `proxmox-setup.sh` | PVE node, as `root` | Node DNS, snippets storage, Terraform role/user/token |
 | `proxmox-storage-setup.sh` | PVE node, as `root` | Extends `local-lvm` into the free tail of `/dev/sda`; optionally wipes `/dev/sdb` and creates `local-ssd` thin pool for Talos system disks |
+| `proxmox-prod-node-bootstrap.sh` | Production PVE node, as `root` | Post-install PVE 9.3 baseline: apt repos, packages, DNS, time, SSH, hosts, snippets, UI nag suppression, and storage preflight/registration |
+| `copy-proxmox-prod-bootstrap.sh` | Workstation | Copies the production PVE bootstrap script, and optionally public SSH keys, to each production Proxmox node |
 | `traefik-setup.sh` | Traefik VM, as service user | `~/traefik/` compose stack with the v3.6.6 config that works against Docker 29; owns `dynamic.d/00-base.yml` |
 | `traefik-add-pve-prod-cluster.sh` | Traefik VM, as service user | Drops `dynamic.d/20-pve-prod-cluster.yml` with routes for the 3 prod Proxmox nodes |
 | `pihole-wildcard.sh` | Host running the Pi-hole container, with sudo | Writes the `address=/<subdomain>/<ip>` record, validates, reloads |
 | `traefik-backup.sh` | Workstation | Pulls stateful Traefik config (`acme.json`, `dynamic.d/`, `.env`, compose files) off the Traefik VM over SSH; produces a timestamped tarball + SHA256 manifest |
+
+## `proxmox-prod-node-bootstrap.sh`
+
+Run once on each fresh production Proxmox node after installing from the stock Proxmox VE 9.3 ISO line, currently `Proxmox VE 9.3-1`. Download the ISO from the upstream Proxmox VE downloads page (`https://www.proxmox.com/en/downloads/proxmox-virtual-environment/iso`), install with the normal Proxmox installer, set the node hostname/IP for the target machine, then run this script manually over SSH or from Datacenter → node → Shell.
+
+Production node hostnames/IPs expected by this runbook:
+
+| Node | Hostname | IP |
+|---|---|---|
+| 1 | `pve-prod-1` | `192.168.227.3` |
+| 2 | `pve-prod-2` | `192.168.227.4` |
+| 3 | `pve-prod-3` | `192.168.227.5` |
+
+The script is safe to re-run and only performs node-local baseline work:
+
+- disables Proxmox enterprise apt sources and enables the no-subscription repo;
+- installs useful operator/storage/debugging packages;
+- configures node DNS/search domain;
+- configures timezone and chrony;
+- installs jump-box public SSH keys when provided;
+- writes a conservative SSH drop-in and validates it before reload;
+- maintains `/etc/hosts` entries for all three production PVE nodes;
+- enables `snippets` content on the local storage;
+- suppresses the Proxmox no-subscription UI nag;
+- optionally checks expected storage devices and registers an already-created LVM-thin pool.
+
+It intentionally does **not** create/join a Proxmox cluster, create Terraform/API tokens, store secrets, format disks, or coordinate with other nodes. Future Proxmox autoinstall/answer-file/firstboot work is explicitly deferred until this script has been proven manually on the Dell, mini, and desktop production hardware; a future firstboot wrapper can call this script without changing its contract.
+
+Copy the script to the nodes and provide the jump-box public key from a local file on each node. The copy helper runs from the workstation and does not execute the bootstrap remotely:
+
+```bash
+LOCAL_AUTHORIZED_KEYS_FILE=/tmp/pve-bootstrap/jumpbox_authorized_keys.pub \
+./scripts/copy-proxmox-prod-bootstrap.sh
+```
+
+By default the copy helper targets `192.168.227.3 192.168.227.4 192.168.227.5`, writes `/root/proxmox-prod-node-bootstrap.sh`, and writes `/root/jumpbox_authorized_keys.pub` when `LOCAL_AUTHORIZED_KEYS_FILE` is set. Override with `PVE_NODES`, `REMOTE_USER`, `REMOTE_DIR`, `SSH_OPTS`, or `SCP_OPTS` if needed.
+
+Then SSH to each node and run the bootstrap. The bootstrap script validates SSH key inputs before making changes so a missing key file or keyless password-auth disable does not leave the node half-configured:
+
+```bash
+ssh root@pve-prod-1
+SSH_AUTHORIZED_KEYS_FILE=/root/jumpbox_authorized_keys.pub /root/proxmox-prod-node-bootstrap.sh
+```
+
+Run on the other production nodes with host-specific overrides only where needed:
+
+```bash
+# pve-prod-2 example
+SSH_AUTHORIZED_KEYS_FILE=/root/jumpbox_authorized_keys.pub \
+/root/proxmox-prod-node-bootstrap.sh
+
+# pve-prod-3 example with optional storage preflight
+SSH_AUTHORIZED_KEYS_FILE=/root/jumpbox_authorized_keys.pub \
+REQUIRED_STORAGE_DEVICES='/dev/sdb /dev/nvme0n1' \
+/root/proxmox-prod-node-bootstrap.sh
+```
+
+Optional registration of an existing LVM-thin pool is non-destructive. The VG/thin pool must already exist; the script refuses to wipe or format storage:
+
+```bash
+REGISTER_LVMTHIN_STORAGE=yes \
+LVMTHIN_STORAGE_NAME=local-ssd \
+LVMTHIN_VG=pve-ssd \
+LVMTHIN_POOL=data \
+/root/proxmox-prod-node-bootstrap.sh
+```
+
+**Env var overrides:**
+
+```text
+PVE_EXPECTED_MAJOR=9
+PVE_EXPECTED_CODENAME=trixie
+ALLOW_PVE_VERSION_MISMATCH=no          # set yes only after reviewing for another PVE release
+CONFIGURE_APT=yes
+INSTALL_PACKAGES=yes
+CONFIGURE_DNS=yes
+CONFIGURE_TIME=yes
+CONFIGURE_SSH_KEYS=yes
+CONFIGURE_SSH_BASELINE=yes
+CONFIGURE_HOSTS=yes
+CONFIGURE_SNIPPETS=yes
+STORAGE_PREFLIGHT=yes
+APT_PACKAGES='ca-certificates curl wget git vim tmux htop iotop iftop jq lsof ncdu chrony gdisk parted lvm2 smartmontools nvme-cli ethtool'
+DNS_PRIMARY=172.16.0.2                  # internal Pi-hole resolver
+DNS_SECONDARY=                         # optional fallback; blank default clears dns2 to avoid bypassing internal DNS
+DNS_SEARCH=lab.hezebonica.ca
+TIMEZONE=Etc/UTC
+NTP_SERVERS=                         # optional, space-separated
+SSH_USER=root
+SSH_AUTHORIZED_KEYS_FILE=            # preferred; public keys only
+SSH_AUTHORIZED_KEYS=                 # optional inline public keys; avoid shell history if possible
+SSH_PERMIT_ROOT_LOGIN=prohibit-password
+SSH_PASSWORD_AUTHENTICATION=no
+SSH_ALLOW_KEYLESS_BASELINE=no
+PVE_PROD_1_IP=192.168.227.3
+PVE_PROD_1_HOST=pve-prod-1.lab.hezebonica.ca
+PVE_PROD_2_IP=192.168.227.4
+PVE_PROD_2_HOST=pve-prod-2.lab.hezebonica.ca
+PVE_PROD_3_IP=192.168.227.5
+PVE_PROD_3_HOST=pve-prod-3.lab.hezebonica.ca
+PVE_HOSTS_EXTRA=                      # optional, newline-separated "IP fqdn short" entries
+SNIPPETS_STORAGE=local
+SUPPRESS_SUBSCRIPTION_NAG=yes
+REQUIRED_STORAGE_DEVICES=             # optional, space-separated
+REGISTER_LVMTHIN_STORAGE=no
+LVMTHIN_STORAGE_NAME=
+LVMTHIN_VG=
+LVMTHIN_POOL=
+LVMTHIN_CONTENT=images,rootdir
+LVMTHIN_NODES=                        # defaults to hostname -s; limits storage.cfg entry to this node
+```
+
+If the node has no SSH keys yet, the script refuses to disable password authentication unless keys are supplied first or `SSH_PASSWORD_AUTHENTICATION=yes` is set for that run. The chrony service is only restarted when the managed sources file changes. The script does not print key material, token values, or secrets.
 
 ## `proxmox-setup.sh`
 
@@ -128,9 +243,9 @@ Run on the Traefik VM as the service user. Idempotent; re-running overwrites the
 **Env var overrides:**
 
 ```
-PVE_PROD_1_IP=192.168.227.2
-PVE_PROD_2_IP=192.168.227.3
-PVE_PROD_3_IP=192.168.227.250
+PVE_PROD_1_IP=192.168.227.3
+PVE_PROD_2_IP=192.168.227.4
+PVE_PROD_3_IP=192.168.227.5
 PVE_PROD_1_HOST=pve-prod-1.lab.hezebonica.ca
 PVE_PROD_2_HOST=pve-prod-2.lab.hezebonica.ca
 PVE_PROD_3_HOST=pve-prod-3.lab.hezebonica.ca
@@ -195,3 +310,5 @@ Every invocation produces a fresh timestamped artefact (`traefik-backup-<host>-<
 Steps 2 and 3 can run in parallel once step 1 finishes.
 
 For the DevOps cluster (M2), run `scripts/proxmox-storage-setup.sh` on the PVE node before `terraform apply` in `terraform/talos-cluster/`.
+
+For fresh production Proxmox nodes, run `scripts/proxmox-prod-node-bootstrap.sh` immediately after the stock PVE 9.3 install and before any cluster-formation or Kubernetes provisioning work.
