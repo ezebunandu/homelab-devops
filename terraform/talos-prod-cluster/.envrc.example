@@ -1,0 +1,8 @@
+# Copy to .envrc and fill in — direnv will export automatically on cd.
+# direnv allow .
+
+# Preferred: load the production Proxmox token from Vault.
+# export TF_VAR_pve_api_token="$(vault kv get -field=PVE_API_TOKEN secret/platform/proxmox/prod)"
+
+# Manual fallback; do not commit the real value.
+export TF_VAR_pve_api_token='terraform@pve!main=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'
