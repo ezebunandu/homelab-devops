@@ -1,0 +1,85 @@
+# pve_api_token is intentionally absent — export via TF_VAR_pve_api_token.
+# export TF_VAR_pve_api_token="$(vault kv get -field=PVE_API_TOKEN secret/platform/proxmox/prod)"
+
+pve_endpoint     = "https://192.168.227.3:8006/"
+pve_insecure_tls = true
+
+cluster_name          = "prod"
+cluster_vip           = "192.168.227.30"
+cluster_endpoint      = "https://192.168.227.30:6443"
+gateway               = "192.168.227.1"
+talos_physical_subnet = "192.168.227.0/24"
+bootstrap_node_name   = "talos-prod-01"
+vm_bridge             = "vmbr0"
+
+talos_version      = "v1.12.6"
+kubernetes_version = "v1.35.2"
+
+hosts = {
+  pve-prod-1 = { image_datastore = "local", os_pool = "local-lvm", data_pool = "local-lvm" }
+  pve-prod-2 = { image_datastore = "local", os_pool = "local-lvm", data_pool = "local-lvm" }
+  pve-prod-3 = { image_datastore = "local", os_pool = "local-lvm", data_pool = "local-lvm" }
+}
+
+nodes = {
+  talos-prod-01 = {
+    ip             = "192.168.227.20"
+    mac            = "BC:24:11:27:20:01"
+    host           = "pve-prod-1"
+    machine_type   = "controlplane"
+    vcpu           = 4
+    mem            = 12288
+    os_disk_size   = 40
+    data_disk_size = 80
+  }
+  talos-prod-02 = {
+    ip             = "192.168.227.21"
+    mac            = "BC:24:11:27:20:02"
+    host           = "pve-prod-2"
+    machine_type   = "controlplane"
+    vcpu           = 2
+    mem            = 6144
+    os_disk_size   = 40
+    data_disk_size = 50
+  }
+  talos-prod-03 = {
+    ip             = "192.168.227.22"
+    mac            = "BC:24:11:27:20:03"
+    host           = "pve-prod-3"
+    machine_type   = "controlplane"
+    vcpu           = 4
+    mem            = 12288
+    os_disk_size   = 40
+    data_disk_size = 100
+  }
+  talos-prod-04 = {
+    ip             = "192.168.227.23"
+    mac            = "BC:24:11:27:20:04"
+    host           = "pve-prod-1"
+    machine_type   = "worker"
+    vcpu           = 10
+    mem            = 81920
+    os_disk_size   = 40
+    data_disk_size = 200
+  }
+  talos-prod-05 = {
+    ip             = "192.168.227.24"
+    mac            = "BC:24:11:27:20:05"
+    host           = "pve-prod-1"
+    machine_type   = "worker"
+    vcpu           = 10
+    mem            = 81920
+    os_disk_size   = 40
+    data_disk_size = 200
+  }
+  talos-prod-06 = {
+    ip             = "192.168.227.25"
+    mac            = "BC:24:11:27:20:06"
+    host           = "pve-prod-3"
+    machine_type   = "worker"
+    vcpu           = 4
+    mem            = 24576
+    os_disk_size   = 40
+    data_disk_size = 300
+  }
+}

@@ -1,0 +1,14 @@
+terraform.tfvars
+.envrc
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+crash.log
+crash.*.log
+tfplan
+*.tfplan
+kubeconfig
+kubeconfig.*
+talosconfig
+talosconfig.*

@@ -143,6 +143,7 @@ homelab-devops/
 ├── terraform/
 │   ├── traefik-vm/                 M1 — edge VM
 │   ├── talos-cluster/              M2 — 6-node Talos cluster
+│   ├── talos-prod-cluster/         Production — planned 6-node Talos cluster on pve-prod-1/2/3
 │   ├── pve-observability/          M2 — Alloy on PVE hosts: node_exporter + PVE 9 OTLP push → Grafana Cloud (live)
 │   ├── grafana-cloud/              M2 — central Grafana Cloud ingest credentials (write-only tokens) minted as code → Vault
 │   ├── tailscale/                  M2 — Tailscale (drafted; not yet applied)
