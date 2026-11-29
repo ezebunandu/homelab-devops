@@ -254,8 +254,7 @@ configure_dns() {
     dns_args+=(--dns2 "${DNS_SECONDARY}")
     log "Setting DNS on node '${node}' to ${DNS_PRIMARY}, ${DNS_SECONDARY} (search: ${DNS_SEARCH})"
   else
-    dns_args+=(--delete dns2)
-    log "Setting DNS on node '${node}' to ${DNS_PRIMARY} and clearing dns2 (search: ${DNS_SEARCH})"
+    log "Setting DNS on node '${node}' to ${DNS_PRIMARY} (search: ${DNS_SEARCH}); leaving dns2 unchanged if already set"
   fi
   pvesh set "/nodes/${node}/dns" "${dns_args[@]}" >/dev/null
 }
@@ -324,9 +323,17 @@ configure_ssh_keys() {
   ssh_dir="${home}/.ssh"
   auth_file="${ssh_dir}/authorized_keys"
   install -d -m 0700 -o "${SSH_USER}" -g "${ssh_group}" "${ssh_dir}"
-  touch "${auth_file}"
-  chown "${SSH_USER}:${ssh_group}" "${auth_file}"
-  chmod 0600 "${auth_file}"
+  if [[ ! -e "${auth_file}" ]]; then
+    install -m 0600 -o "${SSH_USER}" -g "${ssh_group}" /dev/null "${auth_file}"
+  elif [[ -L "${auth_file}" ]]; then
+    # Proxmox commonly symlinks /root/.ssh/authorized_keys into /etc/pve,
+    # a pmxcfs mount that does not support normal chown/chmod operations.
+    # Leave ownership/mode alone and append keys through the symlink.
+    log "${auth_file} is a symlink; leaving ownership/mode unchanged"
+  else
+    chown "${SSH_USER}:${ssh_group}" "${auth_file}"
+    chmod 0600 "${auth_file}"
+  fi
 
   if [[ -n "${SSH_AUTHORIZED_KEYS_FILE}" ]]; then
     while IFS= read -r key || [[ -n "${key}" ]]; do

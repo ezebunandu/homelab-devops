@@ -94,7 +94,7 @@ CONFIGURE_SNIPPETS=yes
 STORAGE_PREFLIGHT=yes
 APT_PACKAGES='ca-certificates curl wget git vim tmux htop iotop iftop jq lsof ncdu chrony gdisk parted lvm2 smartmontools nvme-cli ethtool'
 DNS_PRIMARY=172.16.0.2                  # internal Pi-hole resolver
-DNS_SECONDARY=                         # optional fallback; blank default clears dns2 to avoid bypassing internal DNS
+DNS_SECONDARY=                         # optional fallback; blank default leaves dns2 unchanged
 DNS_SEARCH=lab.hezebonica.ca
 TIMEZONE=Etc/UTC
 NTP_SERVERS=                         # optional, space-separated
@@ -122,7 +122,7 @@ LVMTHIN_CONTENT=images,rootdir
 LVMTHIN_NODES=                        # defaults to hostname -s; limits storage.cfg entry to this node
 ```
 
-If the node has no SSH keys yet, the script refuses to disable password authentication unless keys are supplied first or `SSH_PASSWORD_AUTHENTICATION=yes` is set for that run. The chrony service is only restarted when the managed sources file changes. The script does not print key material, token values, or secrets.
+If the node has no SSH keys yet, the script refuses to disable password authentication unless keys are supplied first or `SSH_PASSWORD_AUTHENTICATION=yes` is set for that run. On Proxmox nodes where `/root/.ssh/authorized_keys` is a symlink into `/etc/pve`, the script appends keys through the symlink but leaves ownership/mode unchanged because the pmxcfs mount does not support normal `chown`/`chmod`. The chrony service is only restarted when the managed sources file changes. The script does not print key material, token values, or secrets.
 
 ## `proxmox-setup.sh`
 
