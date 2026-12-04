@@ -140,6 +140,8 @@ homelab-devops/
 ├── tls-everywhere-architecture.md  M1 design
 ├── tls-everywhere-runbook.md       M1 bring-up procedure
 ├── devops-cluster-architecture.md  M2 design (live) — operations notes section captures lessons from the May 2026 MS-A2 hardware refresh
+├── docs/
+│   └── architecture/               cross-cutting platform architecture notes, including simulated-prod observability strategy
 ├── terraform/
 │   ├── traefik-vm/                 M1 — edge VM
 │   ├── talos-cluster/              M2 — 6-node Talos cluster
