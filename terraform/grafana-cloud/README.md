@@ -63,3 +63,74 @@ Apply this module **before** `terraform/grafana-alerts` when standing up the
 correlator for the first time — the correlator's Vault secret (and therefore
 its ExternalSecret in homelab-platform) needs to exist before anything
 downstream can consume it.
+
+## Failure modes (read this when the alerts say DatasourceNoData)
+
+### The create-only token trap (2026-12-07 incident)
+
+`grafana_cloud_access_policy_token.<name>.token` is a **create-only** value:
+the Grafana Cloud API never returns token secrets on read. On any later
+`terraform apply`, the provider's refresh can therefore **null the token
+attribute in state**. When that happens, the same apply re-renders
+`vault_kv_secret_v2.k8s_grafana_cloud` with `token = ""` and **overwrites the
+good token in Vault with an empty string** — with no error anywhere.
+
+Symptoms arrive late and look like something else:
+
+1. The apply that empties the token causes **no immediate outage** — running
+   Alloy pods keep the token they loaded at startup (config is read once).
+2. The **next pod restart** (days or months later) loads `""` and every push
+   fails: `401 Unauthorized: authentication error: invalid token`.
+3. With no data reaching the `grafanacloud-prom` datasource, every alert rule
+   fires `DatasourceNoData` (e.g. KubeNodeNotReady, KubeControlPlaneTargetDown)
+   — read these as "metrics pipeline silent", not as real node/PV events.
+
+Diagnosis ladder (fastest first):
+
+```bash
+# 1. Are pushes failing, and how?
+kubectl -n monitoring logs -l app.kubernetes.io/name=alloy-metrics -c alloy --tail=50 \
+  | grep -E "401|error" | tail -5
+
+# 2. Does the deployed token authenticate at the push endpoint?
+#    (HTTP 400/405 = auth OK, bad request; HTTP 401 = bad/empty token)
+T=$(kubectl -n monitoring get secret grafana-cloud-credentials -o jsonpath='{.data.token}' | base64 -d)
+U=$(kubectl -n monitoring get secret grafana-cloud-credentials -o jsonpath='{.data.metrics-username}' | base64 -d)
+curl -s -o /dev/null -w "%{http_code}\n" -u "$U:$T" -X POST \
+  https://prometheus-prod-32-prod-ca-east-0.grafana.net/api/prom/push
+
+# 3. Has Terraform state lost the token? (len=0 means the trap fired)
+#    terraform state show grafana_cloud_access_policy_token.k8s | grep token
+```
+
+Repair (restores this module as sole owner of the Vault path):
+
+```bash
+terraform apply -replace=grafana_cloud_access_policy_token.k8s
+kubectl -n monitoring annotate externalsecret grafana-cloud-credentials \
+  force-sync=$(date +%s) --overwrite
+kubectl -n monitoring rollout restart ds k8s-monitoring-alloy-metrics
+```
+
+**Prevention:** always `terraform plan` before apply on this module and check
+that `vault_kv_secret_v2.k8s_grafana_cloud` is not rewriting the token to an
+empty value. Never `vault kv put/patch` the `token` field by hand — the next
+apply will treat it as drift and clobber it; use `-replace` instead.
+
+### Token types: CAP vs stack service-account (do not mix)
+
+Everything in the Grafana Cloud management + ingest chain is a **Cloud Access
+Policy (CAP) token** (`glc_ey…` prefix) — scoped at the org/account level:
+
+- `management_token` (input, `secret/grafana-cloud`): scope
+  `accesspolicies:write` — lets the provider mint policies.
+- Minted ingest tokens: scopes `metrics:write` / `logs:write` — the only
+  tokens the push gateways accept.
+
+A **stack service-account token** (`glsa…` prefix) authenticates against the
+stack's Grafana instance API (`/api/org` returns 200 — even with Admin role)
+but is **rejected with 401 by the metrics/logs push gateways**. A 200 on the
+instance API proves nothing about push authorization. (The *one* deliberate
+exception is `grafana_stack_alert_reader_token` for the correlator, which
+only ever talks to the stack's Alerting API — that's exactly where an SA
+token belongs.)
