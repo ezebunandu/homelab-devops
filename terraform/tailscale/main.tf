@@ -43,15 +43,15 @@ resource "null_resource" "tailscale" {
       "if ! tailscale status >/dev/null 2>&1; then",
       "  echo '==> Authenticating with Tailscale...'",
       each.value.advertise_routes != null
-        ? "  tailscale up --auth-key=\"$AUTH_KEY\" --advertise-routes=${each.value.advertise_routes} --hostname=${each.key}"
-        : "  tailscale up --auth-key=\"$AUTH_KEY\" --hostname=${each.key}",
+      ? "  tailscale up --auth-key=\"$AUTH_KEY\" --advertise-routes=${each.value.advertise_routes} --hostname=${each.key}"
+      : "  tailscale up --auth-key=\"$AUTH_KEY\" --hostname=${each.key}",
       "else",
 
       # ── Already authenticated — update routes/hostname if they changed ──────
       "  echo '==> Tailscale already running, updating settings...'",
       each.value.advertise_routes != null
-        ? "  tailscale set --advertise-routes=${each.value.advertise_routes}"
-        : "  tailscale set --advertise-routes=",
+      ? "  tailscale set --advertise-routes=${each.value.advertise_routes}"
+      : "  tailscale set --advertise-routes=",
       "fi",
 
       "echo '==> Tailscale status:'",
