@@ -3,7 +3,9 @@
 *.tfstate
 *.tfstate.backup
 *.tfplan
-.terraform.lock.hcl
+# Commit Terraform dependency locks for root modules; they pin provider checksums.
+!.terraform.lock.hcl
+!**/.terraform.lock.hcl
 
 # Secrets
 *.pem
