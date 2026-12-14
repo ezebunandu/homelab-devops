@@ -84,6 +84,126 @@ Production readiness dashboards should still show dependencies from simulated pr
 | Traces | Grafana Cloud Traces / Tempo-compatible ingestion | Later/opt-in only. |
 | Dashboards and alerts | Grafana Cloud | Use prod-specific folders, alert groups, contact points, and policies. |
 
+### Grafana Cloud destination and credential model
+
+This section defines the target model for issue #31. It is a design target and does not imply the Grafana Cloud, Vault, Kubernetes, or host resources already exist.
+
+#### Current repo reality
+
+The repo already has working Grafana Cloud patterns for DevOps/homelab telemetry:
+
+- `terraform/grafana-cloud/` mints the DevOps Kubernetes ingest token and writes it to Vault for External Secrets delivery.
+- `terraform/pve-observability/` still mints the DevOps PVE/host ingest token inline and provisions host Alloy env files directly.
+- `terraform/grafana-alerts/` owns Grafana folders, contact points, alert rules, and the stack's singleton notification policy tree.
+- `terraform/talos-prod-cluster/` already configures a selective Kubernetes audit policy, but audit shipping, labeling, retention, alerting, and cost review are not complete until collector and Grafana work is implemented.
+
+New simulated-production credentials should follow the newer `terraform/grafana-cloud/` pattern rather than copying the older inline PVE token pattern. Migrating the existing DevOps PVE token into `terraform/grafana-cloud/` is a separate cleanup because it rotates that token and requires host re-provisioning.
+
+#### Production destinations
+
+Use the existing Grafana Cloud stack first. Separate simulated production from DevOps/homelab telemetry with source-specific credentials, stable labels, Grafana folders, alert labels, contact points, and notification-policy matchers. Do not create a second Grafana Cloud stack unless cost, isolation, reliability, or operational noise justifies it later.
+
+| Telemetry class | Production destination | Day-one credential expectation |
+|---|---|---|
+| Metrics | Grafana Cloud Metrics / Mimir remote write | Source-specific write-only CAP token with `metrics:write`. |
+| Logs | Grafana Cloud Logs / Loki push | Source-specific write-only CAP token with `logs:write`. |
+| Kubernetes events | Grafana Cloud Logs / Loki, labeled as events | Same token as the production Kubernetes collector. |
+| Selective audit trails | Grafana Cloud Logs / Loki as raw selective records, plus optional compact derived findings | Same token as the collector that ships the audit records unless a separate detector emits findings. |
+| Security findings | Grafana Cloud Logs / Loki as compact events, evaluated/routed with Grafana Alerting | Separate producer token only when a distinct finding producer exists. |
+| Traces | Out of scope for day one | Add only for concrete SLO/debugging need with sampling and cost controls. |
+| Dashboards, folders, alert rules, and routing | Grafana Cloud instance API | Stack service-account token with narrow Grafana API permissions, separate from Cloud Access Policy ingest tokens. |
+
+Grafana Cloud Logs is not a dumping ground. Do not enable broad pod-log firehose, broad DNS query logging, broad Kubernetes `RequestResponse` audit capture, or verbose application debug logs without an explicit use case, expiry, cost/cardinality review, sensitivity review, and rollback path.
+
+#### Access policy and token shape
+
+Production ingest credentials should be Grafana Cloud Access Policy (CAP) tokens scoped to the existing stack realm and to the producer's needs:
+
+- Normal production collectors get one source-specific write-only token with `metrics:write` and `logs:write`.
+- A producer that only sends one signal type should get only the matching write scope.
+- Ingest tokens must not include `metrics:read`, `logs:read`, alerting, folder, dashboard, admin, or stack service-account permissions.
+- Do not rely on CAP label-policy selectors as the primary DevOps/production boundary. Use separate producer tokens for revocation/rotation and enforce `environment`, `cluster`, `layer`, `service`, and related labels in collector configuration, queries, dashboards, and routing.
+- Durable production credentials should exist only for `Required` sources or approved `Candidate` sources. `Experimental` sources should use short-lived/debug credentials or remain outside production routing.
+
+Suggested target producer boundaries and names:
+
+| Producer | Example policy name | Example Vault path | Notes |
+|---|---|---|---|
+| Production Kubernetes observability | `prod-k8s-observability-write` | `secret/platform/production/grafana-cloud/k8s` | Used by the prod k8s monitoring/Alloy collectors for metrics, logs, events, and any collector-shipped selective audit logs. |
+| Production Proxmox/Linux hosts | `prod-host-observability-write` | `secret/platform/production/grafana-cloud/hosts` | Used by production PVE/Linux Alloy collectors. |
+| Production security findings | `prod-security-findings-write` | `secret/platform/production/grafana-cloud/security-findings` | Create only when a distinct findings producer exists. Do not create just because audit logs exist. |
+
+Use the same secret field schema as existing Grafana Cloud ingest consumers where applicable:
+
+| Field | Meaning |
+|---|---|
+| `metrics_url` | Push-suffixed Grafana Cloud Metrics remote-write URL. |
+| `metrics_username` | Metrics instance ID / basic-auth username. |
+| `logs_url` | Push-suffixed Grafana Cloud Logs Loki URL. |
+| `logs_username` | Logs instance ID / basic-auth username. |
+| `logs_host` | Logs URL without `/loki/api/v1/push` for consumers that append their own path. |
+| `token` | Source-specific write-only CAP token. |
+
+Do not commit actual endpoint URLs, stack IDs, instance IDs, usernames, tokens, or rendered secret manifests to Git. Terraform state for credential modules contains token material and must be treated as secret even when the repository does not contain the token values.
+
+#### Secret storage and delivery
+
+Use Vault as the durable handoff point for Grafana Cloud ingest credentials:
+
+- Shared stack bootstrap material remains in the existing Grafana Cloud bootstrap secret, such as `secret/grafana-cloud`, and is read by Terraform.
+- Production-specific generated credentials are written under `secret/platform/production/grafana-cloud/...` paths.
+- Kubernetes delivery path: Vault -> External Secrets Operator -> Kubernetes Secret named `grafana-cloud-credentials` in the prod cluster's `monitoring` namespace -> Helm/Alloy/k8s-monitoring consumers.
+- Host delivery path: Terraform/Vault-sourced sensitive data -> root-only `/etc/alloy/grafana-cloud.env` on each production host -> Alloy systemd service.
+- Do not place tokens in committed Helm values, `terraform.tfvars`, Kubernetes Secret YAML, scripts, or docs.
+
+Rotate production ingest tokens by replacing the Terraform-managed token resource, for example `terraform apply -replace=grafana_cloud_access_policy_token.<producer>`, then force the relevant ExternalSecret refresh and/or restart the affected collectors. Always review `terraform plan` first and verify Vault write-backs will not replace a valid token with an empty value; Grafana Cloud access-policy token values are create-only and provider refresh behavior can otherwise turn into a delayed ingestion outage.
+
+#### Production labels and routing assumptions
+
+Production collectors should emit stable labels suitable for queries, routing, and cost review:
+
+- Production Kubernetes telemetry: `environment="production"`, `cluster="prod"`.
+- Production Proxmox/Linux host telemetry: `environment="production"`, `cluster="pve-prod"`.
+- All production telemetry: stable `layer`, `service`, and source-specific labels such as `namespace` or `node` where appropriate.
+- Do not use raw IPs, request IDs, trace/span IDs, user IDs, usernames, full URLs, arbitrary path segments, pod UIDs, container IDs, image digests, user agents, unbounded error strings, or sensitive secret paths as metric labels or alert grouping dimensions unless the value is explicitly justified and bounded.
+
+Production routing should be integrated into the existing `terraform/grafana-alerts` notification policy tree because Grafana's notification policy is singleton-shaped. Do not create a competing Terraform root that also tries to own the stack notification policy.
+
+Target logical routing names:
+
+- Folders: `Production / Overview`, `Production / Platform`, `Production / Security`, `Production / Cost & Telemetry`.
+- Alert groups: `prod-platform`, `prod-security`, `prod-telemetry`.
+- Contact points: `prod-default`, `prod-security`, `prod-deadmansswitch`.
+
+Those production contact points may initially reuse the same underlying Discord or heartbeat URLs as DevOps/homelab alerts, but the Grafana objects, labels, and policy matchers should remain production-specific. Route primarily by labels such as `environment="production"`, `layer`, `service`, `severity`, and detection/source labels, not by folder location alone.
+
+#### Cost, cardinality, and readiness gates
+
+Before a production telemetry source is promoted to `Required`, document and validate:
+
+- The concrete operational, investigation, security, or cost-reporting use case.
+- Expected destinations and required labels.
+- Labels to drop, relabel, aggregate, or forbid before remote write/log shipping.
+- No-data or stale-data visibility for the source.
+- Operator response and likely false-positive/noise patterns for alerts or detections that depend on it.
+- Usage/cardinality impact after rollout, including Grafana Cloud active-series and log-ingest review.
+- Rollback/disable steps and the dashboards, alerts, detections, or investigations that become blind if disabled.
+
+Start with usage/cardinality dashboards and checks for active series, log ingest, remote-write failures, noisy labels, and sudden volume spikes. Hard dollar or GB budget alerts can follow after baseline production ingest is observed.
+
+Prod detections that depend on logs, events, audit trails, or findings are not production-ready unless the relevant source has a no-data/stale-data condition. A quiet audit or findings query can mean either nothing happened or the pipeline is blind; production routing must distinguish those cases.
+
+#### Follow-up implementation slices
+
+Keep implementation small and reversible:
+
+1. Add production Grafana Cloud credentials to `terraform/grafana-cloud/`.
+2. Deploy production Kubernetes observability credentials, ExternalSecret, and collectors.
+3. Deploy production Proxmox/Linux host Alloy and credentials.
+4. Add production folders, contact points, routing, and rule groups in `terraform/grafana-alerts/`.
+5. Add production telemetry health and cost/cardinality dashboards.
+6. Promote selective audit shipping and prod detections only after baseline telemetry is healthy.
+
 ### Collector standard
 
 Grafana Alloy is the preferred collector where practical:
@@ -201,7 +321,7 @@ Use the smallest consistent set needed for routing, dashboards, detections, and 
 | Label | Requirement | Example | Notes |
 |---|---|---|---|
 | `environment` | Required | `production` | For simulated production, use `production`; use separate labels for DevOps/homelab sources. |
-| `cluster` | Required where applicable | `<prod-cluster-name>` | Do not invent final names in this design. |
+| `cluster` | Required where applicable | `prod`, `pve-prod` | Use `prod` for the production Kubernetes cluster and `pve-prod` for production Proxmox/Linux substrate telemetry unless implementation discovers a stronger source-of-truth name. |
 | `layer` | Required | `host`, `talos`, `kubernetes`, `workload`, `gitops`, `edge`, `security` | Enables shared dashboards and routing. |
 | `service` | Required | `kubernetes-events`, `argocd`, `traefik` | Source or service name. |
 | `namespace` | Required for Kubernetes namespaced data | `argocd` | Avoid if not applicable. |
@@ -255,7 +375,7 @@ Use simple buckets first; exact durations can follow Grafana Cloud plan limits a
 - Guard metric cardinality before adding exporters or application metrics.
 - Use Alloy relabel/drop rules for noisy logs and labels.
 - Track Grafana Cloud usage, ingest, and active series.
-- Alert or at least dashboard sudden log ingest, active-series, and remote-write spikes where available.
+- Dashboard sudden log ingest, active-series, noisy-label, and remote-write spikes first; add hard budget alerts after baseline production ingest is observed.
 - Require an expiry for debug/verbose logging.
 - Require explicit review before broad audit bodies, request/response payloads, DNS query logs, long-term archives, or runtime sensors.
 - Review telemetry-impacting PRs before deployment.
@@ -279,10 +399,11 @@ Allow narrow exceptions only with a documented use case, retention bucket, sensi
 
 Production alerts and detections should use prod-specific Grafana folders, contact points, and notification policies even if rule source content is shared with homelab.
 
-Example naming conventions, not final names:
+Example naming conventions, not proof that these resources already exist:
 
-- Folders: `Production / Overview`, `Production / Security`, `DevOps / Platform`, `Experimental`.
-- Alert groups: `prod-platform`, `prod-security`, `devops-platform`, `experimental`.
+- Folders: `Production / Overview`, `Production / Platform`, `Production / Security`, `Production / Cost & Telemetry`, `DevOps / Platform`, `Experimental`.
+- Alert groups: `prod-platform`, `prod-security`, `prod-telemetry`, `devops-platform`, `experimental`.
+- Contact points: `prod-default`, `prod-security`, `prod-deadmansswitch`; these may initially reuse the same underlying Discord or heartbeat URLs as DevOps/homelab contact points.
 - Dashboards: use workflow-oriented names rather than one dashboard per source.
 
 ### Severity model
