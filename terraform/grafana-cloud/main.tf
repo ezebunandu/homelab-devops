@@ -66,6 +66,44 @@ resource "vault_kv_secret_v2" "k8s_grafana_cloud" {
   })
 }
 
+# ── Simulated-production Proxmox/Linux host observability ────────────────────
+# Source-specific write-only policy for production host Alloy collectors.
+# Rotate with: terraform apply -replace=grafana_cloud_access_policy_token.prod_hosts
+resource "grafana_cloud_access_policy" "prod_hosts" {
+  region       = var.grafana_cloud_region
+  name         = "prod-host-observability-write"
+  display_name = "Production host observability (write-only)"
+
+  scopes = ["metrics:write", "logs:write"]
+
+  realm {
+    type       = "stack"
+    identifier = var.grafana_cloud_stack_id
+  }
+}
+
+resource "grafana_cloud_access_policy_token" "prod_hosts" {
+  region           = var.grafana_cloud_region
+  access_policy_id = grafana_cloud_access_policy.prod_hosts.policy_id
+  name             = "prod-host-observability"
+  display_name     = "Production host observability"
+}
+
+# Write-back to Vault for terraform/prod-pve-observability to consume.
+# This path is the handoff contract for production Proxmox/Linux host collectors.
+resource "vault_kv_secret_v2" "prod_hosts_grafana_cloud" {
+  mount = "secret"
+  name  = "platform/production/grafana-cloud/hosts"
+
+  data_json = jsonencode({
+    metrics_url      = data.vault_kv_secret_v2.grafana_cloud.data["metrics_url"]
+    metrics_username = data.vault_kv_secret_v2.grafana_cloud.data["metrics_username"]
+    logs_url         = data.vault_kv_secret_v2.grafana_cloud.data["logs_url"]
+    logs_username    = data.vault_kv_secret_v2.grafana_cloud.data["logs_username"]
+    token            = grafana_cloud_access_policy_token.prod_hosts.token
+  })
+}
+
 # ── Query-volume anomaly correlator (read-only) ───────────────────────────────
 # Read-scoped policy so the correlator can query usage-insights after an
 # anomaly alert fires. Stack-wide logs:read, not scoped to the usage-insights
