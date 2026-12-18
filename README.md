@@ -99,7 +99,8 @@ Home LAN (192.168.57.0/24)
 | Harbor | ✅ Live | TLS terminated at Traefik (`https://harbor.lab.hezebonica.ca`); chart secrets pinned in Vault via external-secrets. Storage still 2/3 replicas — see Longhorn row. |
 | GitLab + Runner | 🟡 Planned (DC-6/7) | Self-hosted; replaces GitHub for `homelab-platform` once live |
 | Renovate | 🟡 Planned (DC-10) | Scheduled GitLab pipeline, 7-day stability window |
-| PVE-host observability | ✅ Live | Per-host Alloy ships node_exporter host metrics + journald logs, plus PVE 9's native OTLP push (`proxmox_*` guest/storage/node series) into the same local Alloy → Grafana Cloud. One write-only Grafana Cloud access-policy token, minted as code via the Grafana Terraform provider. Verified Jun 2026: both metric sources + logs landing for all three nodes. |
+| DevOps PVE-host observability | ✅ Live | Per-host Alloy ships node_exporter host metrics + journald logs, plus PVE 9's native OTLP push (`proxmox_*` guest/storage/node series) into the same local Alloy → Grafana Cloud. One write-only Grafana Cloud access-policy token, minted as code via the Grafana Terraform provider. Verified Jun 2026: both metric sources + logs landing for all three nodes. |
+| Simulated-prod PVE-host observability | ✅ Live | `terraform/prod-pve-observability/` applies baseline Alloy for `pve-prod-1/2/3`: host metrics, PVE 9 OTLP metrics, and allowlisted basic journald logs with `environment="production"`, `cluster="pve-prod"`. Credentials are minted in `terraform/grafana-cloud/` and handed off via Vault at `secret/platform/production/grafana-cloud/hosts`. Verified Dec 2026: `integrations/unix`, `proxmox-ve`, and `pve-prod-journal` telemetry landing for all three hosts. |
 | In-cluster K8s observability | ✅ Live | Grafana `k8s-monitoring` chart (v4.1.7) in the `monitoring` ns via ArgoCD — Alloy collectors + kube-state-metrics + node-exporter. Metrics (workload, node, and control-plane: apiserver/scheduler/controller-manager/CoreDNS) + logs (pod logs + cluster events) → Grafana Cloud, `cluster="homelab-talos"`. Ingest token minted as code (`terraform/grafana-cloud/`) → Vault → ExternalSecret. Replaced the earlier broken standalone Alloy DaemonSet. etcd metrics deferred. |
 | Tailscale (zero-trust remote access) | 🟡 Planned (greenfield) | Terraform drafted; never applied |
 | Backups | 🟡 Partial | Per-VM `vzdump`, data-level `scripts/traefik-backup.sh`. No Velero yet. |
@@ -147,6 +148,7 @@ homelab-devops/
 │   ├── talos-cluster/              M2 — 6-node Talos cluster
 │   ├── talos-prod-cluster/         Production — planned 6-node Talos cluster on pve-prod-1/2/3
 │   ├── pve-observability/          M2 — Alloy on PVE hosts: node_exporter + PVE 9 OTLP push → Grafana Cloud (live)
+│   ├── prod-pve-observability/     Production — Alloy on pve-prod hosts: node_exporter + PVE 9 OTLP push → Grafana Cloud (live)
 │   ├── grafana-cloud/              M2 — central Grafana Cloud ingest credentials (write-only tokens) minted as code → Vault
 │   ├── tailscale/                  M2 — Tailscale (drafted; not yet applied)
 │   └── scratch-vm/                 ad-hoc scratch VM for one-off experiments
