@@ -1,0 +1,243 @@
+// ============================================================
+// Grafana Alloy — simulated-production Proxmox/Linux host telemetry
+// Host: ${hostname}
+// Credentials loaded from /etc/alloy/grafana-cloud.env via systemd EnvironmentFile.
+// ============================================================
+
+// ── Host OS metrics (equivalent to node_exporter) ──────────
+prometheus.exporter.unix "host" {
+  // Collects CPU, memory, filesystem, disk I/O, network, and systemd unit metrics.
+}
+
+// prometheus.scrape has no static-label argument; inject stable production
+// labels onto the targets via discovery.relabel, then scrape that output.
+discovery.relabel "host" {
+  targets = prometheus.exporter.unix.host.targets
+
+  rule {
+    target_label = "environment"
+    replacement  = "production"
+  }
+  rule {
+    target_label = "cluster"
+    replacement  = "pve-prod"
+  }
+  rule {
+    target_label = "instance"
+    replacement  = "${hostname}"
+  }
+}
+
+prometheus.scrape "host" {
+  targets    = discovery.relabel.host.output
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+  job_name   = "pve-prod-node"
+}
+
+// ── Proxmox VE guest / cluster / storage metrics (PVE 9 native OTLP) ─────────
+// pvestatd on this host pushes node, guest, and storage metrics over OTLP/HTTP
+// to the local receiver below when enable_pve_otlp_metrics is true in Terraform.
+// The Terraform metric-server resource is cluster-wide and points each node at
+// 127.0.0.1:4318, so every host still ships only its own local slice.
+otelcol.receiver.otlp "pve" {
+  http {
+    endpoint = "127.0.0.1:4318"
+  }
+
+  output {
+    metrics = [otelcol.processor.attributes.pve.input]
+  }
+}
+
+otelcol.processor.attributes "pve" {
+  action {
+    key    = "environment"
+    value  = "production"
+    action = "upsert"
+  }
+  action {
+    key    = "cluster"
+    value  = "pve-prod"
+    action = "upsert"
+  }
+  action {
+    key    = "instance"
+    value  = "${hostname}"
+    action = "upsert"
+  }
+
+  output {
+    metrics = [otelcol.exporter.prometheus.pve.input]
+  }
+}
+
+otelcol.exporter.prometheus "pve" {
+  // Promote low-cardinality Proxmox resource attributes (node, vmid, guest name,
+  // storage id) to Prometheus labels. If labels turn noisy, narrow this with an
+  // otelcol.processor.transform before forwarding.
+  resource_to_telemetry_conversion = true
+
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+}
+
+// ── Selected systemd journal logs — allowlist only ──────────────────────────
+// This intentionally avoids a broad host log firehose. Alloy journal `matches`
+// supports AND matches only, so each allowed unit/identifier is a separate
+// source feeding the shared relabel/write path.
+loki.source.journal "ssh" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=ssh.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "sshd" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=sshd.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "sudo" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "SYSLOG_IDENTIFIER=sudo"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "pveproxy" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=pveproxy.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "pvedaemon" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=pvedaemon.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "pvestatd" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=pvestatd.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "corosync" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=corosync.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.source.journal "alloy" {
+  forward_to = [loki.relabel.journal.receiver]
+  max_age    = "12h"
+  matches    = "_SYSTEMD_UNIT=alloy.service"
+
+  labels = {
+    environment = "production",
+    cluster     = "pve-prod",
+    instance    = "${hostname}",
+    job         = "pve-prod-journal",
+    log_scope   = "allowlist-basic",
+  }
+}
+
+loki.relabel "journal" {
+  forward_to = [loki.write.grafana_cloud.receiver]
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "syslog_identifier"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "level"
+  }
+}
+
+// ── Grafana Cloud — Prometheus remote write ─────────────────
+prometheus.remote_write "grafana_cloud" {
+  endpoint {
+    url = env("GRAFANA_CLOUD_METRICS_URL")
+
+    basic_auth {
+      username = env("GRAFANA_CLOUD_METRICS_USERNAME")
+      password = env("GRAFANA_CLOUD_TOKEN")
+    }
+
+    queue_config {
+      max_samples_per_send = 2000
+      batch_send_deadline  = "5s"
+    }
+  }
+}
+
+// ── Grafana Cloud — Loki push ───────────────────────────────
+loki.write "grafana_cloud" {
+  endpoint {
+    url = env("GRAFANA_CLOUD_LOGS_URL")
+
+    basic_auth {
+      username = env("GRAFANA_CLOUD_LOGS_USERNAME")
+      password = env("GRAFANA_CLOUD_TOKEN")
+    }
+  }
+}

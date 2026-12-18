@@ -4,7 +4,8 @@ Central home for the write-only and read-only Access Policies + tokens that
 let each telemetry source push to (or, for the correlator, read from)
 Grafana Cloud. Mints a separate policy per source, so any one source can be
 revoked/rotated in isolation, and writes each token back to Vault for
-consumers (currently: homelab-platform's ExternalSecrets).
+consumers (currently: homelab-platform's ExternalSecrets and the production
+host Alloy Terraform module).
 
 ## One-time bootstrap (why, and how)
 
@@ -64,6 +65,12 @@ correlator for the first time — the correlator's Vault secret (and therefore
 its ExternalSecret in homelab-platform) needs to exist before anything
 downstream can consume it.
 
+Apply this module **before** `terraform/prod-pve-observability` when rolling
+out simulated-production host telemetry. It creates the
+`prod-host-observability-write` Cloud Access Policy token and writes the host
+handoff secret to `secret/platform/production/grafana-cloud/hosts`, which that
+module reads to render `/etc/alloy/grafana-cloud.env` on each `pve-prod` host.
+
 ## Failure modes (read this when the alerts say DatasourceNoData)
 
 ### The create-only token trap (2026-12-07 incident)
@@ -110,6 +117,16 @@ terraform apply -replace=grafana_cloud_access_policy_token.k8s
 kubectl -n monitoring annotate externalsecret grafana-cloud-credentials \
   force-sync=$(date +%s) --overwrite
 kubectl -n monitoring rollout restart ds k8s-monitoring-alloy-metrics
+```
+
+For simulated-production host telemetry, replace the host token instead and
+restart Alloy one host at a time:
+
+```bash
+terraform apply -replace=grafana_cloud_access_policy_token.prod_hosts
+ssh root@pve-prod-1 'systemctl restart alloy'
+ssh root@pve-prod-2 'systemctl restart alloy'
+ssh root@pve-prod-3 'systemctl restart alloy'
 ```
 
 **Prevention:** always `terraform plan` before apply on this module and check
