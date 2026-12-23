@@ -254,6 +254,19 @@ TRAEFIK_DIR=$HOME/traefik
 
 No Traefik restart needed — the file provider hot-reloads within a few seconds.
 
+## Production ArgoCD Traefik route
+
+Production ArgoCD uses the canonical URL `https://argocd-prod.lab.hezebonica.ca`. Its route is tracked in `terraform/traefik-vm/dynamic.d/35-prod-k8s-argocd.yml` and forwards to the production MetalLB IP `192.168.227.100`.
+
+Copy it to the Traefik VM from the repo root:
+
+```bash
+scp terraform/traefik-vm/dynamic.d/35-prod-k8s-argocd.yml \
+  sam@192.168.57.8:~/traefik/dynamic.d/35-prod-k8s-argocd.yml
+```
+
+No Traefik restart needed — the file provider hot-reloads within a few seconds.
+
 ## `pihole-wildcard.sh`
 
 Run on the host running the Pi-hole Docker container (e.g. the Firewalla).

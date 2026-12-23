@@ -1,0 +1,17 @@
+http:
+  routers:
+    argocd-prod:
+      rule: "Host(`argocd-prod.lab.hezebonica.ca`)"
+      entryPoints: [websecure]
+      service: argocd-prod
+      tls:
+        certResolver: cloudflare
+
+  services:
+    argocd-prod:
+      loadBalancer:
+        servers:
+          # Production ArgoCD LoadBalancer service via MetalLB.
+          # ArgoCD is installed with configs.params.server.insecure=true, so
+          # Traefik terminates HTTPS at the edge and talks HTTP upstream.
+          - url: "http://192.168.227.100"
