@@ -114,6 +114,40 @@ bash post-apply.sh
 
 `post-apply.sh` writes local `./kubeconfig` and `./talosconfig` files with `0600`-style permissions, points kubeconfig at `talos-prod-01` for initial bootstrap checks, installs Cilium with kube-proxy replacement, and waits for all nodes to become Ready.
 
+## Production ArgoCD route
+
+After `bootstrap-addons.sh` installs production ArgoCD, expose the UI through the edge Traefik VM at the canonical URL:
+
+```text
+https://argocd-prod.lab.hezebonica.ca
+```
+
+The route config is tracked at `terraform/traefik-vm/dynamic.d/35-prod-k8s-argocd.yml` and forwards to the production ArgoCD MetalLB service IP `192.168.227.100` over plain HTTP. This matches the Helm install setting `configs.params.server.insecure=true`: Traefik terminates HTTPS at the edge with the existing `*.lab.hezebonica.ca` wildcard certificate.
+
+Copy the route to the Traefik VM from the repo root:
+
+```bash
+scp terraform/traefik-vm/dynamic.d/35-prod-k8s-argocd.yml \
+  sam@192.168.57.8:~/traefik/dynamic.d/35-prod-k8s-argocd.yml
+```
+
+Traefik's file provider hot-reloads `dynamic.d/`; no container restart is expected.
+
+Validate from a LAN client:
+
+```bash
+dig +short argocd-prod.lab.hezebonica.ca   # expect the Traefik VM IP, 192.168.57.8
+curl -I https://argocd-prod.lab.hezebonica.ca
+```
+
+If DNS/TLS works but the route returns a gateway error, validate the Traefik VM can reach the production MetalLB IP:
+
+```bash
+ssh sam@192.168.57.8 'curl -I http://192.168.227.100'
+```
+
+A failure there points to routing/firewall reachability between the Traefik VM network and the production LAN, not to the Traefik route file.
+
 ## Credentials and state handling
 
 Terraform state contains Talos machine secrets, Kubernetes client material, and other generated credentials. Treat state files and generated configs as secrets.
