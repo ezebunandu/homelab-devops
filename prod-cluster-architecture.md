@@ -4,15 +4,20 @@ This document records the live production cluster topology and the remaining bri
 
 ## Current status
 
-As of the first successful Talos post-apply run:
+Current live state:
 
 - Production Proxmox is a 3-node cluster on the `192.168.227.0/24` production subnet.
 - Production Talos/Kubernetes has been provisioned from `terraform/talos-prod-cluster/`.
 - `terraform/talos-prod-cluster/post-apply.sh` completed successfully, including Cilium installation and node readiness checks.
+- Baseline production add-ons from #17 are installed:
+  - MetalLB is deployed with the `192.168.227.100-192.168.227.120` production LAN pool.
+  - ArgoCD is exposed by MetalLB at `192.168.227.100` and returned HTTP `200 OK` during validation.
+  - Longhorn is deployed as the first-pass node-local Kubernetes storage layer; `longhorn` is the default StorageClass and Longhorn currently schedules on the three worker nodes.
+  - External Secrets Operator is deployed; Vault auth/store wiring remains #18.
 - The Talos provisioning ticket is closed in #16.
-- Baseline platform add-ons and integrations remain open in #17, #18, #19, #20, and #21.
+- Remaining bring-up work is now GitOps bootstrap, Harbor/Vault integration, smoke workload, routes, and observability (#17, #18, #19, #20, #21).
 
-Sensitive generated material from the Talos apply, including Terraform state, `kubeconfig`, and `talosconfig`, must remain outside git and be stored as operator credentials.
+Sensitive generated material from the Talos apply, including Terraform state, `kubeconfig`, `talosconfig`, and ArgoCD initial credentials, must remain outside git and be stored as operator credentials.
 
 ## Physical production nodes
 
@@ -43,8 +48,8 @@ Other fixed addresses:
 |---|---:|
 | Production LAN gateway | `192.168.227.1` |
 | Talos/Kubernetes API VIP | `192.168.227.30` |
-| Proposed production MetalLB pool | `192.168.227.100-192.168.227.120` |
-| Proposed production ArgoCD LoadBalancer IP | `192.168.227.100` |
+| Production MetalLB pool | `192.168.227.100-192.168.227.120` |
+| Production ArgoCD LoadBalancer IP | `192.168.227.100` |
 
 The original production plan kept all workers on the R730. That was superseded during #16 by the current 6-node shape, which adds `talos-prod-06` on `pve-prod-3` for reduced-capacity survivability if `pve-prod-1` is unavailable.
 
@@ -53,7 +58,9 @@ The original production plan kept all workers on the R730. That was superseded d
 The first production build intentionally avoids Ceph, shared Proxmox storage, and Proxmox VM HA.
 
 - Proxmox VM disks are node-local.
-- Talos data disks are mounted at `/var/lib/longhorn` for the selected Kubernetes storage layer.
+- Talos data disks are mounted at `/var/lib/longhorn` for Longhorn.
+- Longhorn is the default StorageClass for the first production pass.
+- Longhorn currently schedules on the three worker nodes. The three control-plane data disks are present but not used for Longhorn replicas because control-plane nodes remain tainted.
 - Kubernetes control-plane HA is provided by three Talos control-plane VMs spread across three Proxmox hosts.
 - Workload capacity is intentionally asymmetric: `pve-prod-1` carries most production capacity, while `talos-prod-06` provides reduced worker capacity on `pve-prod-3`.
 - Stateful workloads are not considered production-critical until their backup/restore or app-level replication model is documented and tested.
@@ -69,30 +76,39 @@ Completed:
 5. Store/use the production Proxmox Terraform token without committing it.
 6. Apply `terraform/talos-prod-cluster/` after human approval.
 7. Run `terraform/talos-prod-cluster/post-apply.sh` to write local operator configs, install Cilium, and verify node readiness.
+8. Run the guarded production add-on helper to install MetalLB, Longhorn, External Secrets Operator, and ArgoCD.
+9. Validate ArgoCD at `http://192.168.227.100` and confirm MetalLB assigned/announced the LoadBalancer IP.
 
 Next:
 
-1. Bootstrap production add-ons from #17:
-   - MetalLB using the production service IP pool.
-   - Longhorn or the selected node-local StorageClass implementation.
-   - External Secrets Operator.
-   - ArgoCD.
+1. Decide the production GitOps source-of-truth and bootstrap the production app-of-apps root from #17.
 2. Configure Harbor and Vault integration from #18.
 3. Deploy a GitOps smoke workload from #21.
 4. Add internal DNS/Traefik routes from #20.
 5. Add production Proxmox and Kubernetes observability from #19.
 
+## GitOps source-of-truth decision point
+
+Before creating the production app-of-apps root, decide where production ArgoCD should read from.
+
+Options:
+
+1. **Keep using the existing GitHub GitOps repo for production bootstrap.** This is the lowest-risk immediate path because it does not make production availability depend on the still-maturing DevOps GitLab installation. Production ArgoCD can pull from GitHub now, and the repo can later move/mirror to GitLab once GitLab is stable.
+2. **Host production GitOps in the DevOps GitLab instance.** This aligns with the long-term in-lab source-control goal, but couples production reconciliation to the DevOps cluster and to a GitLab service that is not yet the proven production source of truth.
+3. **Use a mirrored model.** GitHub remains an external/bootstrap remote while DevOps GitLab becomes the in-lab primary or mirror after it is deployed and backed up. This needs a clear direction of authority and failure-mode runbook before production depends on it.
+
+Current recommendation: bootstrap production ArgoCD from GitHub first, prove the end-to-end GitOps path, then revisit GitLab migration/mirroring as a follow-up after DevOps GitLab is healthy, backed up, and documented.
+
 ## Operational notes
 
-- Treat `terraform/talos-prod-cluster/terraform.tfstate`, `kubeconfig`, `talosconfig`, and plan files as sensitive.
+- Treat `terraform/talos-prod-cluster/terraform.tfstate`, `kubeconfig`, `talosconfig`, plan files, and ArgoCD initial credentials as sensitive.
 - Do not run future Terraform applies, node reboots, disk wipes, or destructive maintenance without explicit approval.
 - Prefer one-node-at-a-time changes for Proxmox or Talos maintenance.
 - The Talos API VIP should be the long-term Kubernetes API endpoint, but direct bootstrap-node access may be used during initial bring-up if LAN ARP behavior around the VIP needs validation.
 
 ## Open questions / follow-ups
 
-- Confirm the production MetalLB range `192.168.227.100-192.168.227.120` is excluded from DHCP and has no live conflicts before installing MetalLB.
-- Decide whether production Longhorn should use the same default behavior as DevOps or have production-specific StorageClasses from day one.
+- Decide where the production GitOps source of truth should live for the first production app-of-apps root.
 - Configure Vault Kubernetes auth for the production cluster.
 - Create a dedicated production Harbor pull credential and document rotation.
 - Decide production service hostname conventions before adding Traefik routes.
