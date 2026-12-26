@@ -71,6 +71,12 @@ out simulated-production host telemetry. It creates the
 handoff secret to `secret/platform/production/grafana-cloud/hosts`, which that
 module reads to render `/etc/alloy/grafana-cloud.env` on each `pve-prod` host.
 
+Apply this module **before** enabling production Kubernetes monitoring in
+`homelab-platform`. It creates the `prod-k8s-observability-write` Cloud Access
+Policy token and writes the Kubernetes handoff secret to
+`secret/platform/production/grafana-cloud/k8s`, which the production cluster's
+`grafana-cloud-credentials` ExternalSecret reads in the `monitoring` namespace.
+
 ## Failure modes (read this when the alerts say DatasourceNoData)
 
 ### The create-only token trap (2026-12-07 incident)
@@ -127,6 +133,19 @@ terraform apply -replace=grafana_cloud_access_policy_token.prod_hosts
 ssh root@pve-prod-1 'systemctl restart alloy'
 ssh root@pve-prod-2 'systemctl restart alloy'
 ssh root@pve-prod-3 'systemctl restart alloy'
+```
+
+For simulated-production Kubernetes telemetry, replace the production
+Kubernetes token, force the ExternalSecret refresh, and restart the production
+collectors created by the Alloy operator:
+
+```bash
+terraform apply -replace=grafana_cloud_access_policy_token.prod_k8s
+kubectl -n monitoring annotate externalsecret grafana-cloud-credentials \
+  force-sync=$(date +%s) --overwrite
+kubectl -n monitoring get deploy,ds,sts,pods | grep -E 'alloy-metrics|alloy-singleton'
+# Restart the generated Alloy collector workloads shown above, or delete only
+# the matching collector pods and let their owning controller recreate them.
 ```
 
 **Prevention:** always `terraform plan` before apply on this module and check
