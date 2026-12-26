@@ -104,6 +104,46 @@ resource "vault_kv_secret_v2" "prod_hosts_grafana_cloud" {
   })
 }
 
+# ── Simulated-production Kubernetes observability ────────────────────────────
+# Source-specific write-only policy for the production k8s-monitoring/Alloy
+# collectors. Rotate with:
+# terraform apply -replace=grafana_cloud_access_policy_token.prod_k8s
+resource "grafana_cloud_access_policy" "prod_k8s" {
+  region       = var.grafana_cloud_region
+  name         = "prod-k8s-observability-write"
+  display_name = "Production Kubernetes observability (write-only)"
+
+  scopes = ["metrics:write", "logs:write"]
+
+  realm {
+    type       = "stack"
+    identifier = var.grafana_cloud_stack_id
+  }
+}
+
+resource "grafana_cloud_access_policy_token" "prod_k8s" {
+  region           = var.grafana_cloud_region
+  access_policy_id = grafana_cloud_access_policy.prod_k8s.policy_id
+  name             = "prod-k8s-observability"
+  display_name     = "Production Kubernetes observability"
+}
+
+# Write-back to Vault for the production cluster ExternalSecret to consume.
+# This path is the handoff contract for production k8s-monitoring collectors.
+resource "vault_kv_secret_v2" "prod_k8s_grafana_cloud" {
+  mount = "secret"
+  name  = "platform/production/grafana-cloud/k8s"
+
+  data_json = jsonencode({
+    metrics_url      = data.vault_kv_secret_v2.grafana_cloud.data["metrics_url"]
+    metrics_username = data.vault_kv_secret_v2.grafana_cloud.data["metrics_username"]
+    logs_url         = data.vault_kv_secret_v2.grafana_cloud.data["logs_url"]
+    logs_username    = data.vault_kv_secret_v2.grafana_cloud.data["logs_username"]
+    logs_host        = replace(data.vault_kv_secret_v2.grafana_cloud.data["logs_url"], "/loki/api/v1/push", "")
+    token            = grafana_cloud_access_policy_token.prod_k8s.token
+  })
+}
+
 # ── Query-volume anomaly correlator (read-only) ───────────────────────────────
 # Read-scoped policy so the correlator can query usage-insights after an
 # anomaly alert fires. Stack-wide logs:read, not scoped to the usage-insights
