@@ -16,9 +16,21 @@ resource "grafana_folder" "homelab" {
   title = "Homelab Alerts"
 }
 
+resource "grafana_folder" "production_telemetry" {
+  title = "Production / Cost & Telemetry"
+}
+
 # ── Contact points ───────────────────────────────────────────────────────────
 resource "grafana_contact_point" "default" {
   name = "homelab-default"
+
+  discord {
+    url = var.discord_webhook_url
+  }
+}
+
+resource "grafana_contact_point" "prod_default" {
+  name = "prod-default"
 
   discord {
     url = var.discord_webhook_url
@@ -61,6 +73,29 @@ resource "grafana_notification_policy" "root" {
     continue        = false
   }
 
+  # Production telemetry health initially reuses the same Discord webhook as
+  # homelab alerts, but keeps a prod-specific Grafana contact point and route so
+  # simulated-production telemetry alerts can be split later without rewriting
+  # the rules. Match source as well as environment so future prod security or
+  # platform alerts can use their own routes.
+  policy {
+    matcher {
+      label = "environment"
+      match = "="
+      value = "production"
+    }
+    matcher {
+      label = "source"
+      match = "="
+      value = "telemetry-health"
+    }
+    contact_point   = grafana_contact_point.prod_default.name
+    group_wait      = "30s"
+    group_interval  = "5m"
+    repeat_interval = "2h"
+    continue        = false
+  }
+
   # Security detections: Sigma-provisioned rules (homelab-detections repo,
   # labelled source="sigma" via config.yml's integration.template_labels) and
   # the native Falco rule below (labelled source="falco") share this route —
@@ -92,6 +127,239 @@ resource "grafana_notification_policy" "root" {
     repeat_interval = "30m"
     continue        = false
   }
+}
+
+# ── Production telemetry health ───────────────────────────────────────────────
+locals {
+  prod_telemetry_rules = [
+    {
+      name           = "ProdPVEHostMetricsMissing"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "absent_over_time(up{environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-node\"}[15m])"
+      for            = "5m"
+      no_data_state  = "OK"
+      severity       = "critical"
+      cluster        = "pve-prod"
+      service        = "pve-host-metrics"
+      summary        = "Production PVE host metrics have been absent for 15m; host telemetry-dependent prod alerts are blind."
+    },
+    {
+      name           = "ProdPVEHostScrapeTargetDown"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "sum(up{environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-node\"} == bool 0)"
+      for            = "5m"
+      no_data_state  = "OK"
+      severity       = "critical"
+      cluster        = "pve-prod"
+      service        = "pve-host-metrics"
+      summary        = "A production PVE host scrape target has been down for 5m."
+    },
+    {
+      name           = "ProdKubernetesNodeMetricsMissing"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "absent_over_time(kube_node_info{environment=\"production\", cluster=\"prod\"}[15m])"
+      for            = "5m"
+      no_data_state  = "OK"
+      severity       = "critical"
+      cluster        = "prod"
+      service        = "kubernetes-node-metrics"
+      summary        = "Production Kubernetes node inventory metrics have been absent for 15m; node/workload health alerts may be blind."
+    },
+    {
+      name           = "ProdKubernetesKubeStateMetricsMissing"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "absent_over_time(kube_pod_status_phase{environment=\"production\", cluster=\"prod\"}[15m])"
+      for            = "5m"
+      no_data_state  = "OK"
+      severity       = "critical"
+      cluster        = "prod"
+      service        = "kube-state-metrics"
+      summary        = "Production kube-state-metrics workload state has been absent for 15m; workload and object-state alerts may be blind."
+    },
+    {
+      name           = "ProdKubernetesControlPlaneMetricsMissing"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "absent_over_time(apiserver_request_total{environment=\"production\", cluster=\"prod\"}[15m])"
+      for            = "5m"
+      no_data_state  = "OK"
+      severity       = "critical"
+      cluster        = "prod"
+      service        = "kubernetes-control-plane-metrics"
+      summary        = "Production Kubernetes API server metrics have been absent for 15m; control-plane health alerts may be blind."
+    },
+    {
+      name           = "ProdKubernetesScrapeTargetDown"
+      datasource_uid = var.prometheus_datasource_uid
+      expr           = "sum(up{environment=\"production\", cluster=\"prod\"} == bool 0)"
+      for            = "10m"
+      no_data_state  = "OK"
+      severity       = "warning"
+      cluster        = "prod"
+      service        = "kubernetes-scrapes"
+      summary        = "One or more production Kubernetes scrape targets have been down for 10m."
+    },
+    {
+      name           = "ProdPVEJournalPipelineStale"
+      datasource_uid = var.loki_datasource_uid
+      expr           = "absent_over_time({environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-journal\"}[24h])"
+      for            = "15m"
+      no_data_state  = "OK"
+      severity       = "warning"
+      cluster        = "pve-prod"
+      service        = "pve-journal-logs"
+      summary        = "No production PVE allowlisted journal logs have reached Loki for 24h; verify whether the log pipeline is stale or naturally quiet."
+    },
+  ]
+}
+
+resource "grafana_rule_group" "prod_telemetry" {
+  name             = "prod-telemetry"
+  folder_uid       = grafana_folder.production_telemetry.uid
+  interval_seconds = 60
+
+  dynamic "rule" {
+    for_each = { for rule in local.prod_telemetry_rules : rule.name => rule }
+
+    content {
+      name           = rule.value.name
+      condition      = "C"
+      for            = rule.value.for
+      no_data_state  = rule.value.no_data_state
+      exec_err_state = "Error"
+
+      data {
+        ref_id         = "A"
+        datasource_uid = rule.value.datasource_uid
+        relative_time_range {
+          from = 900
+          to   = 0
+        }
+        model = jsonencode({
+          refId         = "A"
+          expr          = rule.value.expr
+          instant       = true
+          range         = false
+          editorMode    = "code"
+          intervalMs    = 1000
+          maxDataPoints = 43200
+        })
+      }
+      data {
+        ref_id         = "B"
+        datasource_uid = "__expr__"
+        relative_time_range {
+          from = 900
+          to   = 0
+        }
+        model = jsonencode({
+          refId      = "B"
+          type       = "reduce"
+          expression = "A"
+          reducer    = "last"
+        })
+      }
+      data {
+        ref_id         = "C"
+        datasource_uid = "__expr__"
+        relative_time_range {
+          from = 900
+          to   = 0
+        }
+        model = jsonencode({
+          refId      = "C"
+          type       = "threshold"
+          expression = "B"
+          conditions = [{ evaluator = { type = "gt", params = [0] } }]
+        })
+      }
+
+      labels = {
+        severity    = rule.value.severity
+        environment = "production"
+        cluster     = rule.value.cluster
+        layer       = "telemetry"
+        service     = rule.value.service
+        source      = "telemetry-health"
+      }
+      annotations = { summary = rule.value.summary }
+    }
+  }
+}
+
+resource "grafana_dashboard" "prod_telemetry_health" {
+  folder = grafana_folder.production_telemetry.id
+
+  config_json = jsonencode({
+    title         = "Production Telemetry Pipeline Health"
+    uid           = "prod-telemetry-health"
+    schemaVersion = 39
+    version       = 1
+    refresh       = "1m"
+    tags          = ["production", "telemetry-health"]
+    timezone      = "browser"
+    panels = [
+      {
+        id          = 1
+        type        = "stat"
+        title       = "PVE host metrics targets"
+        datasource  = { uid = var.prometheus_datasource_uid }
+        gridPos     = { h = 4, w = 6, x = 0, y = 0 }
+        targets     = [{ refId = "A", expr = "count(up{environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-node\"})", instant = true }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "red", value = null }, { color = "green", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      },
+      {
+        id          = 2
+        type        = "stat"
+        title       = "PVE scrape targets down"
+        datasource  = { uid = var.prometheus_datasource_uid }
+        gridPos     = { h = 4, w = 6, x = 6, y = 0 }
+        targets     = [{ refId = "A", expr = "sum(up{environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-node\"} == bool 0)", instant = true }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "green", value = null }, { color = "red", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      },
+      {
+        id          = 3
+        type        = "stat"
+        title       = "Prod Kubernetes node metrics"
+        datasource  = { uid = var.prometheus_datasource_uid }
+        gridPos     = { h = 4, w = 6, x = 12, y = 0 }
+        targets     = [{ refId = "A", expr = "count(kube_node_info{environment=\"production\", cluster=\"prod\"})", instant = true }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "red", value = null }, { color = "green", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      },
+      {
+        id          = 4
+        type        = "stat"
+        title       = "Prod Kubernetes targets down"
+        datasource  = { uid = var.prometheus_datasource_uid }
+        gridPos     = { h = 4, w = 6, x = 18, y = 0 }
+        targets     = [{ refId = "A", expr = "sum(up{environment=\"production\", cluster=\"prod\"} == bool 0)", instant = true }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "green", value = null }, { color = "red", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      },
+      {
+        id          = 5
+        type        = "stat"
+        title       = "PVE journal entries (24h)"
+        datasource  = { uid = var.loki_datasource_uid }
+        gridPos     = { h = 4, w = 12, x = 0, y = 4 }
+        targets     = [{ refId = "A", expr = "sum(count_over_time({environment=\"production\", cluster=\"pve-prod\", job=\"pve-prod-journal\"}[24h]))" }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "red", value = null }, { color = "green", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      },
+      {
+        id          = 6
+        type        = "stat"
+        title       = "Kubernetes events (24h)"
+        datasource  = { uid = var.loki_datasource_uid }
+        gridPos     = { h = 4, w = 12, x = 12, y = 4 }
+        targets     = [{ refId = "A", expr = "sum(count_over_time({environment=\"production\", cluster=\"prod\", service=\"kubernetes-events\"}[24h]))" }]
+        fieldConfig = { defaults = { unit = "short", thresholds = { mode = "absolute", steps = [{ color = "yellow", value = null }, { color = "green", value = 1 }] } }, overrides = [] }
+        options     = { reduceOptions = { calcs = ["lastNotNull"], fields = "", values = false }, orientation = "auto", textMode = "auto", colorMode = "value", graphMode = "none", justifyMode = "auto" }
+      }
+    ]
+  })
 }
 
 # ── Security Detections (Loki-backed) ─────────────────────────────────────────

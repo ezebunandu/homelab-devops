@@ -11,6 +11,14 @@ already feed.
   if the pings stop, the telemetry pipeline is down.
 - Starter infra alerts: `KubeNodeNotReady`, `KubePodCrashLooping`,
   `KubePersistentVolumeFillingUp`, `KubeControlPlaneTargetDown`.
+- Production telemetry-health objects in `Production / Cost & Telemetry`:
+  - rule group `prod-telemetry` for production host/Kubernetes metric source
+    staleness, scrape target down states, and conservative PVE journal pipeline
+    staleness;
+  - contact point `prod-default` and notification-policy branch matching
+    `environment="production"` plus `source="telemetry-health"`;
+  - dashboard `Production Telemetry Pipeline Health` showing when required
+    production observability sources are blind or stale.
 - Proxmox host hardware/operational alerts, all scoped to
   `cluster="devops-cluster"` so they only match PVE hosts, not Talos nodes'
   own node-exporter metrics (same metric names, under `cluster="homelab-talos"`):
@@ -54,16 +62,18 @@ Create it once and store it in Vault:
      does **not** cover the provisioning API — using it fails with 403 on
      `POST /v1/provisioning/contact-points`.)
    - **Folder Writer** (`fixed:folders:writer`) — create **and read** the
-     "Homelab Alerts" folder. (`fixed:folders:creator` alone lacks `folders:read`
-     and fails the folder GET with 403.)
+     "Homelab Alerts" and production telemetry folders. (`fixed:folders:creator`
+     alone lacks `folders:read` and fails the folder GET with 403.)
+   - **Dashboard Writer** (`fixed:dashboards:writer`) — create and update the
+     `Production Telemetry Pipeline Health` dashboard.
    - Only if a later plan shows a perpetual diff on the secret webhook URLs, add
      **Alerting Provisioning Secrets Reader**
      (`fixed:alerting.provisioning.secrets:reader`) so the provider can read
      secret contact-point fields back to compare.
 
-   Admin/Editor are **not** required — the module only touches alerting + one
-   folder, reads no datasources (the UID is a var), and touches no dashboards,
-   users, or org settings. Then **Add token** and copy it.
+   Admin/Editor are **not** required — the module only touches alerting,
+   folders, and the production telemetry dashboard; it reads no datasources (the
+   UID is a var), users, or org settings. Then **Add token** and copy it.
 2. Store it, plus the stack's Grafana URL, in the existing Vault secret:
    ```bash
    vault kv patch secret/grafana-cloud \
@@ -151,3 +161,32 @@ can't be known before that.
   `docs/query-volume-anomaly-plan.md` in the repo root for the full
   correlator design and its own required credential
   (`grafana_stack_alert_reader_token`, minted in `terraform/grafana-cloud`).
+
+## Production telemetry-health validation
+
+The production telemetry-health slice is documented in
+`docs/runbooks/production-telemetry-health.md`. Before applying live, run and
+review:
+
+```bash
+terraform -chdir=terraform/grafana-alerts fmt
+terraform -chdir=terraform/grafana-alerts validate
+terraform -chdir=terraform/grafana-alerts plan \
+  -var 'prometheus_datasource_uid=<mimir-ds-uid>' \
+  -var 'loki_datasource_uid=<loki-ds-uid>' \
+  -var 'discord_webhook_url=https://discord.com/api/webhooks/<id>/<token>' \
+  -var 'deadmansswitch_webhook_url=https://hc-ping.com/<uuid>' \
+  -var 'usage_insights_datasource_uid=<usage-insights-ds-uid>' \
+  -var 'ml_metrics_datasource_uid=<ml-metrics-ds-uid>'
+```
+
+Expected new production objects:
+
+- folder `Production / Cost & Telemetry`;
+- contact point `prod-default`;
+- notification-policy child matching `environment="production"` plus
+  `source="telemetry-health"`;
+- rule group `prod-telemetry`;
+- dashboard `Production Telemetry Pipeline Health`.
+
+No apply is required for issue #34 without explicit operator approval.
