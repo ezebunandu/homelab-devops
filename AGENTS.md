@@ -78,3 +78,23 @@ This repo uses the default Matt Pocock triage labels: `needs-triage`, `needs-inf
 ### Domain docs
 
 This is a single-context repo: use root `GLOSSARY.md` and root `docs/adr/` for shared language and decisions. See `docs/agents/domain.md`.
+
+## Agent GitHub identity
+
+For agent-authored repository changes that push branches or open PRs, use the homelab GitHub App identity instead of Samuel's personal GitHub identity.
+
+Before GitHub write operations in an agent session:
+
+```bash
+eval "$(homelab-agent-token --print-env)"
+git config user.name "homelab-agent"
+git config user.email "6455056+hezebonica-homelab-agent[bot]@users.noreply.github.com"
+```
+
+Push agent branches with the app token over HTTPS:
+
+```bash
+git push "https://x-access-token:${GH_TOKEN}@github.com/ezebunandu/homelab-devops.git" HEAD:agent/<branch-name>
+```
+
+Open PRs with `GH_TOKEN` set so GitHub records the author as `app/hezebonica-homelab-agent`. The `main` ruleset requires PRs and one approval, so Samuel can approve and merge agent PRs.
