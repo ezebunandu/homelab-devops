@@ -9,13 +9,14 @@ This module codifies the manual unblock from
 - Vault auth mount: `auth/kubernetes-prod` (`type = kubernetes`)
 - Vault Kubernetes auth config with `disable_local_ca_jwt=true`, Vault-side issuer validation disabled, and no long-lived `token_reviewer_jwt`
 - read-only policy `prod-k8s-grafana-cloud-read`
+- read-only policy `prod-k8s-harbor-pull-read`
 - role `prod-external-secrets` bound only to
   `system:serviceaccount:external-secrets:external-secrets`
 
-The only secret data this role can read is the KV v2 data path
-`secret/data/platform/production/grafana-cloud/k8s`, which is written by
-`terraform/grafana-cloud` and consumed by the production cluster's
-`ExternalSecret/monitoring/grafana-cloud-credentials`.
+The only secret data this role can read is:
+
+- KV v2 data path `secret/data/platform/production/grafana-cloud/k8s`, which is written by `terraform/grafana-cloud` and consumed by the production cluster's `ExternalSecret/monitoring/grafana-cloud-credentials`.
+- KV v2 data path `secret/data/platform/harbor/robots/homelab-ci`, which contains the Harbor robot username/password/registry fields rendered into the production smoke workload's image pull Secret.
 
 ## Security model
 
@@ -56,13 +57,17 @@ terraform import vault_kubernetes_auth_backend_config.kubernetes_prod auth/kuber
 terraform import vault_policy.prod_k8s_grafana_cloud_read prod-k8s-grafana-cloud-read
 terraform import vault_kubernetes_auth_backend_role.prod_external_secrets auth/kubernetes-prod/role/prod-external-secrets
 
+# After this module has created the Harbor policy once, import it in fresh checkouts:
+terraform import vault_policy.prod_k8s_harbor_pull_read prod-k8s-harbor-pull-read
+
 terraform plan
 ```
 
 Review the plan before any apply. Expected safe reconciliation is either no
-changes or small metadata/default normalization. Do **not** apply a plan that
-would broaden the policy path, add a `token_reviewer_jwt`, replace the auth
-mount, or remove the existing role.
+changes, small metadata/default normalization, or adding the narrow
+`prod-k8s-harbor-pull-read` policy to `prod-external-secrets`. Do **not** apply
+a plan that would broaden either policy path, add a `token_reviewer_jwt`,
+replace the auth mount, or remove the existing role.
 
 If live Vault reports a different `kubernetes_host` than the default
 `https://192.168.227.20:6443`, set `TF_VAR_production_kubernetes_host` to the
@@ -94,10 +99,12 @@ Then verify the production GitOps resources and the rendered secret without
 printing secret values:
 
 ```bash
-kubectl -n argocd get application prod-k8s-monitoring-secrets prod-k8s-monitoring
+kubectl -n argocd get application prod-k8s-monitoring-secrets prod-k8s-monitoring prod-smoke
 kubectl get clustersecretstore.external-secrets.io vault
 kubectl -n monitoring get externalsecret.external-secrets.io grafana-cloud-credentials
 kubectl -n monitoring get secret grafana-cloud-credentials
+kubectl -n prod-smoke get externalsecret.external-secrets.io harbor-homelab-pull
+kubectl -n prod-smoke get secret harbor-homelab-pull
 
 kubectl -n monitoring get secret grafana-cloud-credentials -o json \
   | jq -r '.data
